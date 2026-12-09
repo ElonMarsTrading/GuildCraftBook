@@ -38,6 +38,7 @@ local function build()
   local byRecipe = {}
   local function add(store, rank)
     for who, e in pairs(store or {}) do
+      if rank == 0 or who ~= ns.myName() then
       local r0, online, st = describe(who, e, rank)
       for prof, p in pairs(e.profs or {}) do
         local profHit = q ~= "" and prof:lower():find(q, 1, true)
@@ -54,6 +55,7 @@ local function build()
             if r0 < r.best then r.best = r0 end
           end
         end
+      end
       end
     end
   end

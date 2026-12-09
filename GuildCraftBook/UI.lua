@@ -38,7 +38,7 @@ local function build()
   local byRecipe = {}
   local function add(store, rank)
     for who, e in pairs(store or {}) do
-      if rank == 0 or who ~= ns.myName() then
+      if (rank == 0 or who ~= ns.myName()) and not ns.isBlocked(who) then
       local r0, online, st = describe(who, e, rank)
       for prof, p in pairs(e.profs or {}) do
         local profHit = q ~= "" and prof:lower():find(q, 1, true)
@@ -122,13 +122,19 @@ local function draw()
     end
   end
   local s = ns.db().settings
-  status:SetText(string.format("%d recipes   You: %s %s%s   Click = whisper, Shift-click = link",
+  status:SetText(string.format("%d recipes   You: %s %s%s   Click = details & order",
     total, DOT[s.status], STATUS_NAME[s.status], s.public and " (public)" or ""))
 end
 
 function ns.refreshUI()
   if not frame or not frame:IsShown() then return end
   if panels.search:IsShown() then build() draw() end
+  if panels.detail:IsShown() and ns.refreshDetail then
+    build()
+    local cur = panels.detail.r
+    if cur then for _, r in ipairs(results) do if r.id == cur.id then panels.detail.r = r end end end
+    ns.refreshDetail()
+  end
   if panels.settings:IsShown() and panels.settings.sync then panels.settings.sync() end
 end
 
@@ -170,7 +176,7 @@ local function makeSearch(p)
       if IsShiftKeyDown() then
         if ChatEdit_InsertLink then ChatEdit_InsertLink(ns.itemLink(self.r.item) or self.r.name) end
       else
-        whisper(self.r)
+        ns.openDetail(self.r)
       end
     end)
     row:SetScript("OnEnter", function(self)
@@ -270,6 +276,141 @@ local function makeAbout(p)
   hint:SetText("click, then Ctrl+C to copy")
 end
 
+-- ------------------------------------------------------------------ detail: materials, crafters, order buttons
+local OKI, BADI = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t", "|TInterface\\RaidFrame\\ReadyCheck-NotReady:14|t"
+local function makeDetail(p)
+  local back = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  back:SetSize(60, 20) back:SetPoint("TOPLEFT", 4, -2) back:SetText("< Back")
+  back:SetScript("OnClick", function() showTab("search") end)
+  p.icon = p:CreateTexture(nil, "ARTWORK") p.icon:SetSize(28, 28) p.icon:SetPoint("TOPLEFT", 74, 0)
+  p.title = p:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  p.title:SetPoint("LEFT", p.icon, "RIGHT", 8, 0) p.title:SetWidth(300) p.title:SetJustifyH("LEFT")
+  local ql = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight") ql:SetPoint("TOPRIGHT", -60, -6) ql:SetText("How many:")
+  p.qty = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
+  p.qty:SetSize(36, 20) p.qty:SetPoint("LEFT", ql, "RIGHT", 8, 0) p.qty:SetAutoFocus(false) p.qty:SetNumeric(true) p.qty:SetText("1")
+  p.qty:SetScript("OnTextChanged", function() if ns.refreshDetail then ns.refreshDetail() end end)
+  p.qty:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
+  p.mats = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.mats:SetPoint("TOPLEFT", 8, -40) p.mats:SetWidth(240) p.mats:SetJustifyH("LEFT") p.mats:SetJustifyV("TOP")
+  local ch = p:CreateFontString(nil, "OVERLAY", "GameFontNormal") ch:SetPoint("TOPLEFT", 262, -40) ch:SetText("Crafters (click to pick):")
+  p.crows = {}
+  for i = 1, 7 do
+    local b = CreateFrame("Button", nil, p)
+    b:SetSize(240, 20) b:SetPoint("TOPLEFT", 258, -40 - i * 21)
+    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    b.sel = b:CreateTexture(nil, "BACKGROUND") b.sel:SetAllPoints() b.sel:SetColorTexture(1, 0.82, 0, 0.18)
+    b.t = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") b.t:SetPoint("LEFT", 4, 0) b.t:SetWidth(234) b.t:SetJustifyH("LEFT")
+    b:SetScript("OnClick", function(self) p.pick = self.c and self.c.who ns.refreshDetail() end)
+    b:SetScript("OnEnter", function(self)
+      if not self.c then return end
+      local up, down, reasons = ns.trustOf(self.c.who)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(ns.short(self.c.who))
+      GameTooltip:AddLine(TAG[self.c.rank] .. "  " .. STATUS_NAME[self.c.status] .. ", skill " .. (self.c.skill or "?"), 1, 1, 1)
+      GameTooltip:AddLine("Ratings: " .. up .. " good, " .. down .. " bad", 1, 1, 1)
+      for r, n in pairs(reasons) do GameTooltip:AddLine("  reported: " .. r .. " x" .. n, 1, 0.3, 0.3) end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.crows[i] = b
+  end
+  local function btn(label, x, w)
+    local b = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+    b:SetSize(w, 24) b:SetPoint("BOTTOMLEFT", x, 4) b:SetText(label)
+    return b
+  end
+  p.meet = btn("Online Meetup", 4, 130)
+  p.mail = btn("Offline Mail", 140, 120)
+  local tl = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") tl:SetPoint("BOTTOMLEFT", 268, 10) tl:SetText("Mail tip (g):")
+  p.tip = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
+  p.tip:SetSize(34, 20) p.tip:SetPoint("LEFT", tl, "RIGHT", 6, 0) p.tip:SetAutoFocus(false) p.tip:SetNumeric(true) p.tip:SetText("0")
+  p.tip:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
+  p.report = btn("Rate / Report", 400, 100)
+  p.hint = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  p.hint:SetPoint("BOTTOMLEFT", 6, 32) p.hint:SetWidth(490) p.hint:SetJustifyH("LEFT")
+  local function q() return math.max(1, tonumber(p.qty:GetText()) or 1) end
+  p.meet:SetScript("OnClick", function() local r = p.r ns.meetup(p.pick, r.id, r.item, q()) end)
+  p.mail:SetScript("OnClick", function() local r = p.r ns.prepareMail(p.pick, r.id, r.item, q(), tonumber(p.tip:GetText()) or 0) end)
+  p.report:SetScript("OnClick", function()
+    local o = ns.openOrderWith(p.pick)
+    if not o then
+      for _, x in pairs(ns.db().orders or {}) do if ns.short(x.partner) == ns.short(p.pick or "") then o = x end end
+    end
+    if o then ns.promptRate(o) else print("|cff7fbfffGuild Craft Book:|r you can only rate someone you've placed or taken an order with.") end
+  end)
+end
+
+function ns.refreshDetail()
+  local p = panels.detail
+  if not frame or not p or not p:IsShown() or not p.r then return end
+  local r = p.r
+  local qty = math.max(1, tonumber(p.qty:GetText()) or 1)
+  p.icon:SetTexture((r.item and r.item ~= 0 and GetItemIcon and GetItemIcon(r.item)) or "Interface\\Icons\\INV_Misc_QuestionMark")
+  p.title:SetText(r.name .. "  |cff909090" .. r.prof .. "|r")
+  -- materials vs. your bags
+  local reag = ns.reagentsFor(r.id)
+  local firstOnline
+  for _, c in ipairs(r.crafters) do if c.rank > 0 and c.online then firstOnline = c.who break end end
+  if reag then
+    local lines = { "|cffffd100Materials for " .. qty .. "x (your bags):|r" }
+    for item, n in pairs(reag) do
+      local have, need = ns.have(item), n * qty
+      lines[#lines + 1] = (have >= need and OKI or BADI) .. " " .. (GetItemInfo(item) or ("item " .. item)) .. "  " .. have .. "/" .. need
+      if not GetItemInfo(item) and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, item) end
+    end
+    local can = ns.craftable(reag) or 0
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = can > 0 and ("|cff40ff40You have mats for " .. can .. ".|r") or "|cffff6060You don't have all the mats yet.|r"
+    p.mats:SetText(table.concat(lines, "\n"))
+  else
+    if firstOnline then ns.askReagents(r.id, firstOnline) end
+    p.mats:SetText(firstOnline and "Asking " .. ns.short(firstOnline) .. " for the materials list..."
+      or "Materials list unknown until someone who knows this recipe is online.")
+  end
+  -- crafters
+  if p.pick then
+    local still = false
+    for _, c in ipairs(r.crafters) do if c.who == p.pick then still = true end end
+    if not still then p.pick = nil end
+  end
+  if not p.pick then
+    for _, c in ipairs(r.crafters) do if c.rank > 0 and c.online and c.status == "a" then p.pick = c.who break end end
+    if not p.pick then for _, c in ipairs(r.crafters) do if c.rank > 0 then p.pick = c.who break end end end
+  end
+  local pickC
+  for i, b in ipairs(p.crows) do
+    local c = r.crafters[i]
+    b.c = c
+    if c then
+      if c.rank > 0 then ns.askTrust(c.who) end
+      b.t:SetText(DOT[c.status] .. " " .. (c.rank == 0 and "You" or ns.short(c.who)) .. "  " .. TAG[c.rank] ..
+        (c.rank > 0 and ("  " .. ns.trustText(c.who)) or ""))
+      b.sel:SetShown(c.who == p.pick)
+      if c.who == p.pick then pickC = c end
+      b:Show()
+    else b:Hide() end
+  end
+  local online = pickC and pickC.online and pickC.rank > 0
+  p.meet:SetEnabled(online and true or false)
+  p.mail:SetEnabled(pickC and pickC.rank > 0 and ns.mailOpen or false)
+  p.report:SetEnabled(pickC and pickC.rank > 0 and ns.hadOrderWith(pickC.who) or false)
+  if not pickC or pickC.rank == 0 then
+    p.hint:SetText("You know this recipe yourself." .. (#r.crafters > 1 and " Pick someone else to order from them." or ""))
+  elseif online then
+    p.hint:SetText("Online Meetup whispers " .. ns.short(pickC.who) .. " your order. Agree on a fee, trade them the mats; pay in the trade where they hand you the item.")
+  else
+    p.hint:SetText(ns.short(pickC.who) .. " is offline. Go to a mailbox and click Offline Mail - mats are attached for you, you click Send." ..
+      (ns.mailOpen and "" or " |cffff8080(open a mailbox first)|r"))
+  end
+end
+
+function ns.openDetail(r)
+  panels.detail.r = r
+  panels.detail.pick = nil
+  panels.detail.qty:SetText("1")
+  showTab("detail")
+end
+
 local function makeFrame()
   frame = CreateFrame("Frame", "GuildCraftBookFrame", UIParent, "BackdropTemplate")
   frame:SetSize(540, 430)
@@ -301,7 +442,7 @@ local function makeFrame()
     tabs[def[1]] = b
     x = x - 84
   end
-  for _, name in ipairs({ "search", "settings", "about" }) do
+  for _, name in ipairs({ "search", "settings", "about", "detail" }) do
     local p = CreateFrame("Frame", nil, frame)
     p:SetPoint("TOPLEFT", 14, -44)
     p:SetPoint("BOTTOMRIGHT", -14, 34)
@@ -310,6 +451,7 @@ local function makeFrame()
   makeSearch(panels.search)
   makeSettings(panels.settings)
   makeAbout(panels.about)
+  makeDetail(panels.detail)
 
   status = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   status:SetPoint("BOTTOMLEFT", 20, 16)
@@ -392,6 +534,8 @@ SlashCmdList.GUILDCRAFTBOOK = function(msg)
   elseif msg == "available" or msg == "busy" or msg == "off" then
     ns.setStatus(msg:sub(1, 1))
     print("|cff7fbfffGuild Craft Book:|r status: " .. DOT[msg:sub(1, 1)] .. " " .. STATUS_NAME[msg:sub(1, 1)])
+  elseif msg:match("^unblock ") then
+    ns.unblock(msg:sub(9))
   elseif msg ~= "" then
     if not frame then makeFrame() end
     frame:Show()

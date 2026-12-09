@@ -1,0 +1,395 @@
+-- Guild Craft Book - materials, orders (online meetup / offline mail), trade check, trust & reports.
+-- Every action here starts from a click by the player. Nothing is sent, mailed or traded on its own.
+local ADDON, ns = ...
+local function db() return ns.db() end
+local function now() return time() end
+local PRE = "|cff7fbfffGuild Craft Book:|r "
+local GIC = (C_Item and C_Item.GetItemCount) or GetItemCount
+local short = function(n) return ns.short(n) end
+local function same(a, b) return a and b and short(a) == short(b) end
+
+ns.REASONS = { "Scam", "No-show", "Overcharged", "Rude" }
+
+local function store(key)
+  local d = db()
+  d[key] = d[key] or {}
+  return d[key]
+end
+
+-- ------------------------------------------------------------------ materials
+function ns.reagentsFor(recipeID)
+  local r = store("reagents")[recipeID]
+  if r and next(r) then return r end
+  if C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic then        -- the game may know it even if you don't
+    local ok, sch = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
+    if ok and sch and sch.reagentSlotSchematics then
+      local t = {}
+      for _, slot in ipairs(sch.reagentSlotSchematics) do
+        local r1 = slot.reagents and slot.reagents[1]
+        if r1 and r1.itemID and (slot.reagentType == nil or slot.reagentType == 1) then
+          t[r1.itemID] = (t[r1.itemID] or 0) + (slot.quantityRequired or 1)
+        end
+      end
+      if next(t) then store("reagents")[recipeID] = t return t end
+    end
+  end
+end
+
+function ns.have(itemID) return (GIC and GIC(itemID, false)) or 0 end   -- bags only, live
+
+function ns.craftable(reag)
+  if not reag then return nil end
+  local n
+  for item, q in pairs(reag) do
+    local c = math.floor(ns.have(item) / q)
+    n = n and math.min(n, c) or c
+  end
+  return n or 0
+end
+
+local asked = {}
+function ns.askReagents(recipeID, crafter)
+  if not crafter or (asked[recipeID] and now() - asked[recipeID] < 30) then return end
+  asked[recipeID] = now()
+  ns.send("M|" .. recipeID, "WHISPER", crafter)
+end
+
+-- ------------------------------------------------------------------ orders
+-- order = { id, role = "buyer"|"crafter", partner, recipe, item, qty, how = "meet"|"mail", status, t, rated }
+local function newOrder(role, partner, recipe, item, qty, how)
+  local o = { id = now() .. math.random(1000, 9999), role = role, partner = partner, recipe = recipe,
+              item = item, qty = qty, how = how, status = "open", t = now() }
+  store("orders")[o.id] = o
+  return o
+end
+
+function ns.openOrderWith(partner)
+  local best
+  for _, o in pairs(store("orders")) do
+    if same(o.partner, partner) and o.status ~= "done" and now() - o.t < 7 * 86400 then
+      if not best or o.t > best.t then best = o end
+    end
+  end
+  return best
+end
+
+function ns.hadOrderWith(partner)
+  for _, o in pairs(store("orders")) do if same(o.partner, partner) then return true end end
+  return false
+end
+
+local function matsLine(recipe, qty)
+  local reag = ns.reagentsFor(recipe)
+  if not reag then return "" end
+  local miss = {}
+  for item, q in pairs(reag) do
+    local need = q * qty - ns.have(item)
+    if need > 0 then miss[#miss + 1] = need .. "x " .. (GetItemInfo(item) or ("item " .. item)) end
+  end
+  if #miss == 0 then return "I have all the mats." end
+  if #miss > 2 then miss = { miss[1], miss[2], "more" } end
+  return "I still need " .. table.concat(miss, ", ") .. " - or can you supply them?"
+end
+
+-- one click: whisper the crafter with the order (you clicked the button, so the game allows it)
+function ns.meetup(crafter, recipe, item, qty)
+  if not crafter then return end
+  local what = ns.itemLink(item) or ns.recipeName(recipe) or "this"
+  local msg = ("[GCB] Hi! Could you craft %dx %s for me? %s Can we meet up - what's your fee?"):format(qty, what, matsLine(recipe, qty))
+  if #msg > 250 then msg = ("[GCB] Hi! Could you craft %dx %s for me? Can we meet up - what's your fee?"):format(qty, what) end
+  SendChatMessage(msg, "WHISPER", nil, short(crafter))
+  newOrder("buyer", crafter, recipe, item, qty, "meet")
+  ns.send(("O|%d|%d|%d|meet"):format(recipe, qty, item or 0), "WHISPER", crafter)
+  print(PRE .. "order sent to " .. short(crafter) .. ". Keep talking in whispers; the add-on will check the trade window for you.")
+end
+
+-- mailbox: fill in the Send Mail tab and attach the mats. YOU still click Send.
+ns.mailOpen = false
+local attachQueue = {}
+local function nextAttach()
+  local job = table.remove(attachQueue, 1)
+  if not job or not ns.mailOpen then wipe(attachQueue) return end
+  local C = C_Container
+  if job.split then
+    if C and C.SplitContainerItem then C.SplitContainerItem(job.bag, job.slot, job.count) else SplitContainerItem(job.bag, job.slot, job.count) end
+  else
+    if C and C.PickupContainerItem then C.PickupContainerItem(job.bag, job.slot) else PickupContainerItem(job.bag, job.slot) end
+  end
+  ClickSendMailItemButton(job.index)
+  if CursorHasItem and CursorHasItem() then ClearCursor() end
+  C_Timer.After(0.3, nextAttach)
+end
+
+function ns.prepareMail(crafter, recipe, item, qty, tipGold)
+  if not ns.mailOpen then print(PRE .. "open a mailbox first.") return end
+  local reag = ns.reagentsFor(recipe)
+  if MailFrameTab_OnClick then pcall(MailFrameTab_OnClick, nil, 2) end
+  local name = GetItemInfo(item or 0) or ns.recipeName(recipe) or "craft"
+  SendMailNameEditBox:SetText(short(crafter))
+  SendMailSubjectEditBox:SetText(("[GCB] %dx %s"):format(qty, name))
+  local body = ("Hi! Could you craft %dx %s for me? Mats are attached%s. Please mail the result back. Thank you!")
+    :format(qty, name, (tipGold or 0) > 0 and (", plus a " .. tipGold .. "g tip") or "")
+  if SendMailBodyEditBox then SendMailBodyEditBox:SetText(body) elseif MailEditBox then MailEditBox:SetText(body) end
+  if (tipGold or 0) > 0 and SendMailMoney and MoneyInputFrame_SetCopper then MoneyInputFrame_SetCopper(SendMailMoney, tipGold * 10000) end
+  wipe(attachQueue)
+  local missing = {}
+  if reag then
+    local C = C_Container
+    local slots = (C and C.GetContainerNumSlots) or GetContainerNumSlots
+    local idx = 1
+    for itemID, q in pairs(reag) do
+      local need = q * qty
+      for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (slots(bag) or 0) do
+          if need <= 0 then break end
+          local info = C and C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
+          local id, cnt = info and info.itemID, info and info.stackCount
+          if not info and GetContainerItemInfo then
+            local _, c2, _, _, _, _, link = GetContainerItemInfo(bag, slot)
+            id, cnt = link and tonumber(link:match("item:(%d+)")), c2
+          end
+          if id == itemID and cnt and idx <= (ATTACHMENTS_MAX_SEND or 12) then
+            local take = math.min(cnt, need)
+            attachQueue[#attachQueue + 1] = { bag = bag, slot = slot, count = take, split = take < cnt, index = idx }
+            idx, need = idx + 1, need - take
+          end
+        end
+      end
+      if need > 0 then missing[#missing + 1] = need .. "x " .. (GetItemInfo(itemID) or itemID) end
+    end
+  end
+  C_Timer.After(0.2, nextAttach)
+  newOrder("buyer", crafter, recipe, item, qty, "mail")
+  ns.send(("O|%d|%d|%d|mail"):format(recipe, qty, item or 0), "WHISPER", crafter)
+  if not reag then print(PRE .. "materials for this recipe aren't known yet - add them to the mail yourself.")
+  elseif #missing > 0 then print(PRE .. "you're short: " .. table.concat(missing, ", "))
+  else print(PRE .. "mail is ready. Check it, then click Send.") end
+end
+
+-- ------------------------------------------------------------------ trade check
+local tradeFrame, tradePartner, tradeState = nil, nil, {}
+local function tradeItems(getInfo, getLink)
+  local t = {}
+  for i = 1, 6 do
+    local _, _, count = getInfo(i)
+    local link = getLink(i)
+    local id = link and tonumber(link:match("item:(%d+)"))
+    if id then t[id] = (t[id] or 0) + (count or 1) end
+  end
+  return t
+end
+local OK, BAD = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t", "|TInterface\\RaidFrame\\ReadyCheck-NotReady:14|t"
+
+local function updateTrade()
+  if not tradeFrame or not tradePartner then return end
+  local o = ns.openOrderWith(tradePartner)
+  if not o then tradeFrame:Hide() return end
+  local mine = tradeItems(GetTradePlayerItemInfo, GetTradePlayerItemLink)
+  local theirs = tradeItems(GetTradeTargetItemInfo, GetTradeTargetItemLink)
+  local myMoney, theirMoney = GetPlayerTradeMoney() or 0, GetTargetTradeMoney() or 0
+  local name = GetItemInfo(o.item or 0) or ns.recipeName(o.recipe) or "?"
+  local lines = { "|cffffd100Order:|r " .. o.qty .. "x " .. name .. "  (" .. (o.role == "buyer" and "you ordered" or "you craft") .. ")" }
+  local crafted = (o.role == "buyer" and theirs or mine)[o.item or -1] or 0
+  local itemIn = crafted >= o.qty
+  local reag = ns.reagentsFor(o.recipe)
+  if reag then
+    local matSide = o.role == "buyer" and mine or theirs
+    local any = false
+    for item in pairs(reag) do if matSide[item] then any = true end end
+    if any then
+      lines[#lines + 1] = "Materials in this trade:"
+      for item, q in pairs(reag) do
+        local got, need = matSide[item] or 0, q * o.qty
+        lines[#lines + 1] = "  " .. (got >= need and OK or BAD) .. " " .. (GetItemInfo(item) or item) .. "  " .. got .. "/" .. need
+      end
+    end
+  end
+  lines[#lines + 1] = (itemIn and OK or BAD) .. " Crafted item in trade: " .. crafted .. "/" .. o.qty
+  if o.role == "buyer" then
+    if myMoney > 0 and not itemIn then
+      lines[#lines + 1] = "|cffff4040Careful: you're paying, but the crafted item isn't in their side yet.|r"
+    elseif not itemIn then
+      lines[#lines + 1] = "|cffaaaaaaPay in the trade where they give you the item.|r"
+    end
+  else
+    if theirMoney > 0 then lines[#lines + 1] = OK .. " They offer: " .. GetCoinTextureString(theirMoney) end
+  end
+  tradeState.itemMoved = itemIn
+  tradeState.order = o
+  tradeFrame.text:SetText(table.concat(lines, "\n"))
+  tradeFrame:SetHeight(tradeFrame.text:GetStringHeight() + 20)
+  tradeFrame:Show()
+end
+
+local function makeTradeFrame()
+  tradeFrame = CreateFrame("Frame", nil, TradeFrame or UIParent, "BackdropTemplate")
+  tradeFrame:SetWidth(260)
+  if TradeFrame then tradeFrame:SetPoint("TOPLEFT", TradeFrame, "TOPRIGHT", 4, -20) else tradeFrame:SetPoint("CENTER", 300, 0) end
+  tradeFrame:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 14,
+    insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+  tradeFrame.text = tradeFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  tradeFrame.text:SetPoint("TOPLEFT", 10, -10)
+  tradeFrame.text:SetWidth(240)
+  tradeFrame.text:SetJustifyH("LEFT")
+  local t = tradeFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  t:SetPoint("BOTTOMLEFT", tradeFrame, "TOPLEFT", 4, 2)
+  t:SetText("Guild Craft Book - trade check")
+  tradeFrame:Hide()
+end
+
+-- ------------------------------------------------------------------ trust & reports
+-- trust[target][rater] = { v = 1|-1, r = reason, t = time }   (rater names come from the game, so they can't be faked)
+local function addVote(target, rater, v, reason)
+  if not target or not rater or same(target, rater) then return end
+  local tr = store("trust")
+  tr[target] = tr[target] or {}
+  tr[target][rater] = { v = v, r = reason ~= "" and reason or nil, t = now() }
+  if ns.refreshUI then ns.refreshUI() end
+end
+
+function ns.trustOf(target)
+  local up, down, reasons = 0, 0, {}
+  for rater, e in pairs(store("trust")[target] or {}) do
+    if e.v > 0 then up = up + 1 else down = down + 1 if e.r then reasons[e.r] = (reasons[e.r] or 0) + 1 end end
+  end
+  return up, down, reasons
+end
+
+function ns.trustText(target)
+  local up, down = ns.trustOf(target)
+  if up + down == 0 then return "|cff808080no ratings|r" end
+  return "|cff40ff40+" .. up .. "|r / |cffff4040-" .. down .. "|r"
+end
+
+function ns.vote(target, v, reason)
+  if not ns.hadOrderWith(target) then print(PRE .. "you can only rate or report someone you've placed or taken an order with.") return end
+  local me = ns.myName()
+  addVote(target, me, v, reason)
+  local msg = ("V|%s|%d|%s"):format(target, v, reason or "")
+  ns.send(msg, "GUILD")
+  if ns.publicJoined() then ns.send(msg, "CHANNEL") end
+  if v < 0 then store("blocked")[target] = true end
+  print(PRE .. (v > 0 and "thanks - rating shared." or ("report shared" .. (reason and (" (" .. reason .. ")") or "") .. ". " .. short(target) .. " is now hidden from your searches (/gcb unblock " .. short(target) .. " to undo).")))
+end
+
+local askedTrust = {}
+function ns.askTrust(target)
+  if askedTrust[target] and now() - askedTrust[target] < 600 then return end
+  askedTrust[target] = now()
+  ns.send("T|" .. target, "GUILD")
+  if ns.publicJoined() then ns.send("T|" .. target, "CHANNEL") end
+end
+
+function ns.isBlocked(name) return store("blocked")[name] and true or false end
+function ns.unblock(name)
+  for n in pairs(store("blocked")) do if same(n, name) then store("blocked")[n] = nil print(PRE .. short(n) .. " unblocked.") end end
+end
+
+-- rate prompt after a finished order
+local rateFrame
+function ns.promptRate(o)
+  if not rateFrame then
+    rateFrame = CreateFrame("Frame", "GuildCraftBookRate", UIParent, "BackdropTemplate")
+    rateFrame:SetSize(300, 128)
+    rateFrame:SetPoint("CENTER", 0, 180)
+    rateFrame:SetFrameStrata("DIALOG")
+    rateFrame:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+      edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 24,
+      insets = { left = 6, right = 6, top = 6, bottom = 6 } })
+    rateFrame.text = rateFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    rateFrame.text:SetPoint("TOP", 0, -16)
+    rateFrame.text:SetWidth(270)
+    local function btn(label, x, y, w, fn)
+      local b = CreateFrame("Button", nil, rateFrame, "UIPanelButtonTemplate")
+      b:SetSize(w, 22) b:SetPoint("TOPLEFT", x, y) b:SetText(label)
+      b:SetScript("OnClick", function() fn() rateFrame:Hide() end)
+    end
+    btn(OK .. " Good", 16, -50, 84, function() ns.vote(rateFrame.o.partner, 1) rateFrame.o.rated = true end)
+    btn("Skip", 104, -50, 84, function() end)
+    btn(BAD .. " Bad", 192, -50, 92, function() ns.vote(rateFrame.o.partner, -1) rateFrame.o.rated = true end)
+    local x = 16
+    for _, r in ipairs(ns.REASONS) do
+      btn(r, x, -82, 64, function() ns.vote(rateFrame.o.partner, -1, r) rateFrame.o.rated = true end)
+      x = x + 67
+    end
+  end
+  rateFrame.o = o
+  rateFrame.text:SetText("How did your order with |cffffd100" .. short(o.partner) .. "|r go?\n|cffaaaaaaReport reasons:|r")
+  rateFrame:Show()
+end
+
+-- ------------------------------------------------------------------ add-on messages
+local incomingOrders = {}
+function ns.onExtra(kind, text, channel, sender)
+  local _, a, b, c, e = strsplit("|", text, 5)
+  if kind == "M" then                                  -- someone wants a materials list
+    local id = tonumber(a)
+    local r = id and store("reagents")[id]
+    if r then
+      local parts = {}
+      for item, q in pairs(r) do parts[#parts + 1] = item .. ":" .. q end
+      ns.send("m|" .. id .. "|" .. table.concat(parts, ","), "WHISPER", sender)
+    end
+  elseif kind == "m" then
+    local id = tonumber(a)
+    if id then
+      local r = {}
+      for item, q in (b or ""):gmatch("(%d+):(%d+)") do r[tonumber(item)] = tonumber(q) end
+      if next(r) then store("reagents")[id] = r if ns.refreshUI then ns.refreshUI() end end
+    end
+  elseif kind == "O" then                              -- a buyer placed an order with me
+    if ns.isBlocked(sender) then return end
+    local recipe, qty, item, how = tonumber(a), tonumber(b) or 1, tonumber(c) or 0, e or "meet"
+    if not recipe then return end
+    if incomingOrders[sender] and now() - incomingOrders[sender] < 20 then return end
+    incomingOrders[sender] = now()
+    newOrder("crafter", sender, recipe, item, qty, how)
+    local what = ns.itemLink(item) or ns.recipeName(recipe) or "?"
+    print(PRE .. "|cffffd100" .. short(sender) .. "|r ordered " .. qty .. "x " .. what ..
+      (how == "mail" and " by mail - check your mailbox." or " - wants to meet up. Their rating: " .. ns.trustText(sender)))
+    if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.TELL_MESSAGE) end
+  elseif kind == "V" then                              -- a rating or report from the sender
+    addVote(a, sender, tonumber(b) or 0, c)
+  elseif kind == "T" then                              -- someone asks what I think of a player
+    local mine = (store("trust")[a] or {})[ns.myName()]
+    if mine then
+      C_Timer.After(math.random() * 4, function()
+        ns.send(("V|%s|%d|%s"):format(a, mine.v, mine.r or ""), "WHISPER", sender)
+      end)
+    end
+  end
+end
+
+-- ------------------------------------------------------------------ events
+function ns.onEvent(event, ...)
+  if event == "BAG_UPDATE_DELAYED" then
+    if ns.refreshDetail then ns.refreshDetail() end
+  elseif event == "MAIL_SHOW" then
+    ns.mailOpen = true
+    if ns.refreshDetail then ns.refreshDetail() end
+  elseif event == "MAIL_CLOSED" then
+    ns.mailOpen = false
+    wipe(attachQueue)
+    if ns.refreshDetail then ns.refreshDetail() end
+  elseif event == "TRADE_SHOW" then
+    tradePartner = UnitName("NPC") and (GetUnitName and GetUnitName("NPC", true) or UnitName("NPC"))
+    wipe(tradeState)
+    if not tradeFrame then makeTradeFrame() end
+    updateTrade()
+  elseif event == "TRADE_CLOSED" then
+    if tradeFrame then tradeFrame:Hide() end
+    C_Timer.After(1, function() tradePartner = nil end)
+  elseif event == "TRADE_PLAYER_ITEM_CHANGED" or event == "TRADE_TARGET_ITEM_CHANGED"
+      or event == "TRADE_MONEY_CHANGED" or event == "TRADE_ACCEPT_UPDATE" then
+    updateTrade()
+  elseif event == "UI_INFO_MESSAGE" then
+    local _, msg = ...
+    if msg == ERR_TRADE_COMPLETE and tradeState.order and tradeState.itemMoved then
+      local o = tradeState.order
+      o.status = "done"
+      wipe(tradeState)
+      if not o.rated then C_Timer.After(1.5, function() ns.promptRate(o) end) end
+    end
+  end
+end

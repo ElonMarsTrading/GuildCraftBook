@@ -8,7 +8,7 @@ local ADDON, ns = ...
 local PREFIX = "GCBOOK1"                  -- add-on message prefix (max 16 chars)
 local PUBLIC_CHANNEL = "GCBookForever"    -- hidden channel used only for add-on messages
 local VERSION = "@project-version@"
-if VERSION:find("@", 1, true) then VERSION = "0.2.0-dev" end
+if VERSION:find("@", 1, true) then VERSION = "0.3.0-dev" end
 ns.VERSION = VERSION
 ns.DISCORD = "discord.gg/cRPufwzbun"
 ns.MADE_BY = "Casual Collective"
@@ -99,7 +99,7 @@ local function scanOpenProfession()
     if C_TradeSkillUI.IsTradeSkillGuild and try(C_TradeSkillUI.IsTradeSkillGuild) then return end
   end
   local prof, skill, max
-  local recipes = {}
+  local recipes, reagents = {}, {}
   if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs then
     local info = try(C_TradeSkillUI.GetBaseProfessionInfo) or try(C_TradeSkillUI.GetChildProfessionInfo)
     if info then prof, skill, max = info.professionName or info.parentProfessionName, info.skillLevel, info.maxSkillLevel end
@@ -108,6 +108,16 @@ local function scanOpenProfession()
       if r and r.learned then
         local out = 0
         local sch = C_TradeSkillUI.GetRecipeSchematic and try(C_TradeSkillUI.GetRecipeSchematic, id, false)
+        if sch and sch.reagentSlotSchematics then
+          local rg = {}
+          for _, slot in ipairs(sch.reagentSlotSchematics) do
+            local r1 = slot.reagents and slot.reagents[1]
+            if r1 and r1.itemID and (slot.reagentType == nil or slot.reagentType == 1) then
+              rg[r1.itemID] = (rg[r1.itemID] or 0) + (slot.quantityRequired or 1)
+            end
+          end
+          if next(rg) then reagents[id] = rg end
+        end
         if sch and sch.outputItemID then out = sch.outputItemID
         elseif C_TradeSkillUI.GetRecipeItemLink then
           local l = try(C_TradeSkillUI.GetRecipeItemLink, id)
@@ -126,12 +136,24 @@ local function scanOpenProfession()
         local rl = GetTradeSkillRecipeLink and try(GetTradeSkillRecipeLink, i)
         local id = rl and tonumber(rl:match("enchant:(%d+)") or rl:match("spell:(%d+)"))
         local il = GetTradeSkillItemLink and try(GetTradeSkillItemLink, i)
-        if id then recipes[id] = il and tonumber(il:match("item:(%d+)")) or 0 end
+        if id then
+          recipes[id] = il and tonumber(il:match("item:(%d+)")) or 0
+          local rg = {}
+          for j = 1, (GetTradeSkillNumReagents and try(GetTradeSkillNumReagents, i) or 0) do
+            local _, _, cnt = try(GetTradeSkillReagentInfo, i, j)
+            local rl2 = GetTradeSkillReagentItemLink and try(GetTradeSkillReagentItemLink, i, j)
+            local rid = rl2 and tonumber(rl2:match("item:(%d+)"))
+            if rid then rg[rid] = cnt or 1 end
+          end
+          if next(rg) then reagents[id] = rg end
+        end
       end
     end
   end
   if not prof or prof == "" or prof == "UNKNOWN" or not next(recipes) then return end
   local d = db()
+  d.reagents = d.reagents or {}
+  for id, rg in pairs(reagents) do d.reagents[id] = rg end
   local me = myName()
   local entry = d.me[me] or { profs = {} }
   entry.class = select(2, UnitClass("player"))
@@ -192,6 +214,8 @@ local function send(msg, channel, target)
   queue[#queue + 1] = { msg, channel, target }
   if not sending then sending = true C_Timer.After(0.05, pump) end
 end
+ns.send = send
+function ns.publicJoined() return publicId() ~= nil end
 
 -- H|version|hash|status|public(1/0)
 function ns.hello(onlyChannel)
@@ -296,6 +320,8 @@ local function onMessage(prefix, text, channel, sender)
     e.status, e.seen, e.updated = old and old.status or "a", now(), now()
     store[sender] = e
     if ns.refreshUI then ns.refreshUI() end
+  elseif ns.onExtra then
+    ns.onExtra(kind, text, channel, sender)
   end
 end
 
@@ -337,10 +363,15 @@ f:SetScript("OnEvent", function(_, event, ...)
     if ns.refreshUI then ns.refreshUI() end
   elseif event == "CHANNEL_UI_UPDATE" then
     hideFromChat()
+  elseif ns.onEvent then
+    ns.onEvent(event, ...)
   end
 end)
 for _, e in ipairs({ "PLAYER_LOGIN", "CHAT_MSG_ADDON", "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE",
-                     "TRADE_SKILL_DATA_SOURCE_CHANGED", "GUILD_ROSTER_UPDATE", "CHANNEL_UI_UPDATE" }) do
+                     "TRADE_SKILL_DATA_SOURCE_CHANGED", "GUILD_ROSTER_UPDATE", "CHANNEL_UI_UPDATE",
+                     "BAG_UPDATE_DELAYED", "MAIL_SHOW", "MAIL_CLOSED", "TRADE_SHOW", "TRADE_CLOSED",
+                     "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED",
+                     "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE" }) do
   pcall(f.RegisterEvent, f, e)
 end
 

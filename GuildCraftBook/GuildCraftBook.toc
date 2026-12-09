@@ -8,4 +8,5 @@
 ## IconTexture: Interface\Icons\INV_Misc_Book_09
 
 Core.lua
+Orders.lua
 UI.lua

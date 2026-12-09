@@ -1,5 +1,4 @@
 package-as: GuildCraftBook
 ignore:
   - README.md
-  - .github
   - media

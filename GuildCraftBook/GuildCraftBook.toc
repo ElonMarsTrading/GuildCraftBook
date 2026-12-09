@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Guild Craft Book
+## Notes: See every recipe your guildmates can craft. Search, then whisper the crafter in one click. Shares automatically with guildmates who also use it.
+## Version: @project-version@
+## X-Curse-Project-ID: 0
+## Author: Casual Collective
+## SavedVariables: GuildCraftBookDB
+## IconTexture: Interface\Icons\INV_Misc_Book_09
+
+Core.lua
+UI.lua

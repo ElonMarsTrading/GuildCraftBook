@@ -1,0 +1,17 @@
+# Push a tag like v0.1.0 -> the BigWigs packager zips GuildCraftBook and uploads it to CurseForge
+# as a WoW: Forever file (Interface 16001). Needs the repo secret CF_API_KEY (your CurseForge API token).
+name: Release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: BigWigsMods/packager@v2.7.0   # 2.7.0+ maps Interface 16xxx to Forever (older v2 treats it as retail)
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}

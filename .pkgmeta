@@ -2,3 +2,4 @@ package-as: GuildCraftBook
 ignore:
   - README.md
   - media
+  - PROJECT_NOTES.md

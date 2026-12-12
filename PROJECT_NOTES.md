@@ -1,6 +1,9 @@
 # Guild Craft Book - project notes (pick up here)
 
-**Status (2026-12-09):** v0.3.0-beta released. GitHub release done; CurseForge project 1862681 waiting for moderator approval
+**Status (2026-12-12):** 0.4.0 built (Orders tab, prices, Help/tickets) and installed for testing - NOT tagged yet.
+CurseForge project is approved/public; first file status unknown (cfwidget shows 0 files). Changelog lives in CHANGELOG.md
+(packager uses it; CurseForge wants a changelog on every file).
+**Earlier (2026-12-09):** v0.3.0-beta released. GitHub release done; CurseForge project 1862681 waiting for moderator approval
 (description, avatar, categories Professions/Guild/Mail, MIT license all filled in). Not yet tested between two players.
 
 ## Where things are
@@ -24,6 +27,8 @@
 ## Next ideas / to do
 - Two-player test: meetup whisper, trade check (both sides), rating popup, Offline Mail auto-attach (riskiest).
 - Check whether Forever gives the materials list for recipes you don't know (GetRecipeSchematic) or only via crafters.
-- Crafter-side Orders tab that reads [GCB] mails and offers Take mats / Craft / Send back (with optional COD).
-- Price list per recipe (meetup fee, guildmate discount).
+- DONE 0.4: Orders tab ([GCB] mails -> Take mats / Return / Send back; no COD - mail stays free/tip by design).
+- DONE 0.4: prices (per-recipe meetup fee, default fee, guildmate discount; message F|def|disc|id:copper,...).
+- DONE 0.4: Help tab tickets: K|id|kind|text to GUILD, officers' add-ons store + ack k|id; copy text for Discord/GitHub.
+- Test 0.4 in game, then tag v0.4.0-beta (ask the user first).
 - Release a normal v0.3.0 (non-beta) once tested.

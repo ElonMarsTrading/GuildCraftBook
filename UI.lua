@@ -1,4 +1,4 @@
--- Guild Craft Book - window: Search / Settings / About tabs.
+-- Guild Craft Book - window: Search / Orders / Settings / Help / About tabs.
 local ADDON, ns = ...
 local ROWS, ROW_H = 13, 22
 local frame, search, rows, results, offset, status = nil, nil, {}, {}, 0, nil
@@ -51,7 +51,7 @@ local function build()
               byRecipe[id] = r
               results[#results + 1] = r
             end
-            r.crafters[#r.crafters + 1] = { who = who, class = e.class, online = online, status = st, rank = r0, skill = p.skill }
+            r.crafters[#r.crafters + 1] = { who = who, class = e.class, online = online, status = st, rank = r0, skill = p.skill, e = e }
             if r0 < r.best then r.best = r0 end
           end
         end
@@ -136,6 +136,12 @@ function ns.refreshUI()
     ns.refreshDetail()
   end
   if panels.settings:IsShown() and panels.settings.sync then panels.settings.sync() end
+  if panels.orders:IsShown() and panels.orders.sync then panels.orders.sync() end
+  if panels.help:IsShown() and panels.help.sync then panels.help.sync() end
+  if tabs.orders then
+    local n = ns.openOrderCount and ns.openOrderCount() or 0
+    tabs.orders:SetText(n > 0 and ("Orders (" .. n .. ")") or "Orders")
+  end
 end
 
 local function showTab(name)
@@ -243,14 +249,40 @@ local function makeSettings(p)
   mm:SetPoint("TOPLEFT", 14, -190)
   mm:SetText("Show/hide minimap button")
   mm:SetScript("OnClick", function() SlashCmdList.GUILDCRAFTBOOK("minimap") end)
+  -- prices
+  local pl = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  pl:SetPoint("TOPLEFT", 14, -226)
+  pl:SetText("My prices (for meetups; mail orders are always free, tips optional):")
+  local function box(x, y, w, label)
+    local l = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    l:SetPoint("TOPLEFT", x, y) l:SetText(label)
+    local b = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
+    b:SetSize(w, 20) b:SetPoint("LEFT", l, "RIGHT", 8, 0) b:SetAutoFocus(false)
+    b:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
+    b:SetScript("OnEscapePressed", function(s) s:ClearFocus() end)
+    return b
+  end
+  local defBox = box(14, -250, 50, "Default fee (g, empty = ask):")
+  local discBox = box(250, -250, 34, "Guildmate discount %:")
+  local save = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  save:SetSize(60, 22) save:SetPoint("TOPLEFT", 430, -246) save:SetText("Save")
+  save:SetScript("OnClick", function()
+    defBox:ClearFocus() discBox:ClearFocus()
+    ns.setFeeDefaults(ns.parseGold(defBox:GetText()), tonumber(discBox:GetText()) or 0)
+    print("|cff7fbfffGuild Craft Book:|r prices saved and shared.")
+  end)
   local help = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  help:SetPoint("TOPLEFT", 14, -226)
+  help:SetPoint("TOPLEFT", 14, -280)
   help:SetWidth(470)
   help:SetJustifyH("LEFT")
   help:SetText("Open each of your profession windows once so your recipes are shared.\n" ..
-    "Guildmates always see your recipes. Your guild is listed first in every search, then friends, then public crafters.")
+    "Guildmates always see your recipes. Your guild is listed first in every search, then friends, then public crafters.\n" ..
+    "Set a fee for one recipe: click it in Search and use 'My fee' at the bottom.")
   p.sync = function()
     for _, cb in ipairs(cbs) do cb.sync() end
+    local st = ns.db().settings
+    if not defBox:HasFocus() then defBox:SetText(st.defaultFee and tostring(st.defaultFee / 10000) or "") end
+    if not discBox:HasFocus() then discBox:SetText(tostring(st.guildDiscount or 0)) end
     local cur = ns.db().settings.status
     for st, b in pairs(btns) do if st == cur then b:LockHighlight() else b:UnlockHighlight() end end
   end
@@ -326,10 +358,23 @@ local function makeDetail(p)
   p.tip:SetSize(34, 20) p.tip:SetPoint("LEFT", tl, "RIGHT", 6, 0) p.tip:SetAutoFocus(false) p.tip:SetNumeric(true) p.tip:SetText("0")
   p.tip:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
   p.report = btn("Rate / Report", 400, 100)
+  -- my own fee for this recipe (only shown when you know it)
+  p.feeL = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.feeL:SetPoint("BOTTOMLEFT", 8, 62) p.feeL:SetText("My meetup fee for this (g, empty = default):")
+  p.fee = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
+  p.fee:SetSize(50, 20) p.fee:SetPoint("LEFT", p.feeL, "RIGHT", 8, 0) p.fee:SetAutoFocus(false)
+  p.fee:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
+  p.feeSave = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  p.feeSave:SetSize(56, 20) p.feeSave:SetPoint("LEFT", p.fee, "RIGHT", 6, 0) p.feeSave:SetText("Save")
+  p.feeSave:SetScript("OnClick", function()
+    p.fee:ClearFocus()
+    ns.setPrice(p.r.id, ns.parseGold(p.fee:GetText()))
+    print("|cff7fbfffGuild Craft Book:|r fee for " .. p.r.name .. ": " .. ns.money(ns.feeFor(ns.myEntry(), p.r.id, false)))
+  end)
   p.hint = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   p.hint:SetPoint("BOTTOMLEFT", 6, 32) p.hint:SetWidth(490) p.hint:SetJustifyH("LEFT")
   local function q() return math.max(1, tonumber(p.qty:GetText()) or 1) end
-  p.meet:SetScript("OnClick", function() local r = p.r ns.meetup(p.pick, r.id, r.item, q()) end)
+  p.meet:SetScript("OnClick", function() local r = p.r ns.meetup(p.pick, r.id, r.item, q(), p.pickFee) end)
   p.mail:SetScript("OnClick", function() local r = p.r ns.prepareMail(p.pick, r.id, r.item, q(), tonumber(p.tip:GetText()) or 0) end)
   p.report:SetScript("OnClick", function()
     local o = ns.openOrderWith(p.pick)
@@ -383,13 +428,23 @@ function ns.refreshDetail()
     b.c = c
     if c then
       if c.rank > 0 then ns.askTrust(c.who) end
+      local fee = ns.feeFor(c.e, r.id, c.rank == 1)
       b.t:SetText(DOT[c.status] .. " " .. (c.rank == 0 and "You" or ns.short(c.who)) .. "  " .. TAG[c.rank] ..
-        (c.rank > 0 and ("  " .. ns.trustText(c.who)) or ""))
+        "  |cffffd100" .. ns.money(fee) .. "|r" .. (c.rank > 0 and ("  " .. ns.trustText(c.who)) or ""))
+      if c.who == p.pick then p.pickFee = fee end
       b.sel:SetShown(c.who == p.pick)
       if c.who == p.pick then pickC = c end
       b:Show()
     else b:Hide() end
   end
+  local iKnow = false
+  for _, c in ipairs(r.crafters) do if c.rank == 0 then iKnow = true end end
+  p.feeL:SetShown(iKnow) p.fee:SetShown(iKnow) p.feeSave:SetShown(iKnow)
+  if iKnow and not p.fee:HasFocus() then
+    local mine = (ns.db().settings.prices or {})[r.id]
+    p.fee:SetText(mine and tostring(mine / 10000) or "")
+  end
+  if not pickC then p.pickFee = nil end
   local online = pickC and pickC.online and pickC.rank > 0
   p.meet:SetEnabled(online and true or false)
   p.mail:SetEnabled(pickC and pickC.rank > 0 and ns.mailOpen or false)
@@ -397,9 +452,9 @@ function ns.refreshDetail()
   if not pickC or pickC.rank == 0 then
     p.hint:SetText("You know this recipe yourself." .. (#r.crafters > 1 and " Pick someone else to order from them." or ""))
   elseif online then
-    p.hint:SetText("Online Meetup whispers " .. ns.short(pickC.who) .. " your order. Agree on a fee, trade them the mats; pay in the trade where they hand you the item.")
+    p.hint:SetText("Online Meetup whispers " .. ns.short(pickC.who) .. " your order (fee: " .. ns.money(p.pickFee) .. "). Trade them the mats; pay in the trade where they hand you the item.")
   else
-    p.hint:SetText(ns.short(pickC.who) .. " is offline. Go to a mailbox and click Offline Mail - mats are attached for you, you click Send." ..
+    p.hint:SetText(ns.short(pickC.who) .. " is offline. Mail orders are free (tip optional): at a mailbox click Offline Mail - mats are attached, you click Send." ..
       (ns.mailOpen and "" or " |cffff8080(open a mailbox first)|r"))
   end
 end
@@ -411,9 +466,163 @@ function ns.openDetail(r)
   showTab("detail")
 end
 
+-- ------------------------------------------------------------------ Orders tab
+local OROWS = 9
+local function makeOrders(p)
+  local head = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  head:SetPoint("TOPLEFT", 8, -4) head:SetWidth(520) head:SetJustifyH("LEFT")
+  p.rows, p.offset = {}, 0
+  for i = 1, OROWS do
+    local row = CreateFrame("Frame", nil, p)
+    row:SetSize(540, 30)
+    row:SetPoint("TOPLEFT", 4, -22 - (i - 1) * 32)
+    row.bg = row:CreateTexture(nil, "BACKGROUND") row.bg:SetAllPoints() row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
+    row.t = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.t:SetPoint("LEFT", 4, 0) row.t:SetWidth(300) row.t:SetJustifyH("LEFT")
+    row.b = {}
+    for j = 1, 3 do
+      local b = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+      b:SetSize(74, 20) b:SetPoint("RIGHT", -4 - (3 - j) * 77, 0)
+      b:SetScript("OnClick", function(self) if self.fn then self.fn() end end)
+      row.b[j] = b
+    end
+    p.rows[i] = row
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d) p.offset = math.max(0, p.offset - d) p.sync() end)
+  local function set(b, label, fn, enabled)
+    b:SetText(label) b.fn = fn b:SetEnabled(enabled ~= false) b:Show()
+  end
+  p.sync = function()
+    local list = ns.orderList()
+    head:SetText(#list == 0 and "No orders yet. Orders you place or receive (meetup or mail) show up here." or
+      ("Mailbox: " .. (ns.mailOpen and "|cff40ff40open|r" or "|cffff8080closed|r (mail buttons need an open mailbox)") ..
+       "    Scroll for more. Every send and trade is still your click."))
+    if p.offset > math.max(0, #list - OROWS) then p.offset = math.max(0, #list - OROWS) end
+    for i, row in ipairs(p.rows) do
+      local o = list[i + p.offset]
+      for _, b in ipairs(row.b) do b:Hide() b.fn = nil end
+      if o then
+        local who = "|cffffd100" .. ns.short(o.partner) .. "|r"
+        local st = ns.STATUS_TEXT[o.status] or o.status
+        local how = o.how == "mail" and "mail" or "meetup"
+        row.t:SetText((o.role == "crafter" and ("Craft for " .. who) or ("Ordered from " .. who)) ..
+          "  " .. o.qty .. "x " .. ns.orderName(o) .. "\n|cffaaaaaa" .. how .. " - " .. st .. " - " .. date("%b %d", o.t) .. "|r")
+        local b1, b2, b3 = row.b[1], row.b[2], row.b[3]
+        local finished = o.status == "done" or o.status == "declined" or o.status == "sent"
+        if o.role == "crafter" and o.how == "mail" and o.status == "open" then
+          set(b1, "Take mats", function() ns.takeMats(o) end, ns.orderMailHere(o))
+          set(b2, "Return", function() ns.returnMail(o) end, ns.orderMailHere(o))
+        elseif o.role == "crafter" and o.how == "mail" and o.status == "mats" then
+          set(b1, "Send back", function() ns.prepareSendBack(o) end, ns.mailOpen)
+          set(b2, "Whisper", function() ChatFrame_OpenChat("/w " .. ns.short(o.partner) .. " ") end)
+        elseif not finished then
+          set(b1, "Whisper", function() ChatFrame_OpenChat("/w " .. ns.short(o.partner) .. " ") end)
+          set(b2, "Done", function() ns.setOrderStatus(o, "done") end)
+        elseif not o.rated then
+          set(b1, "Rate", function() ns.promptRate(o) end)
+        end
+        set(b3, "Remove", function() ns.hideOrder(o) end)
+        row:Show()
+      else
+        row:Hide()
+      end
+    end
+  end
+end
+
+-- ------------------------------------------------------------------ Help tab: tickets
+local GITHUB = "github.com/ElonMarsTrading/GuildCraftBook/issues"
+local KINDS = { "Bug", "Idea", "Player report", "Question" }
+local function copyBox(parent, w, text)
+  local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  box:SetSize(w, 22) box:SetAutoFocus(false)
+  box.value = text
+  box:SetText(text)
+  box:SetScript("OnTextChanged", function(self, user) if user then self:SetText(self.value) self:HighlightText() end end)
+  box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+  box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  return box
+end
+local function makeHelp(p)
+  p.kind = "Bug"
+  local l = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  l:SetPoint("TOPLEFT", 10, -4) l:SetText("Send a ticket:")
+  local kb, x = {}, 110
+  for _, k in ipairs(KINDS) do
+    local b = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+    b:SetSize(k == "Player report" and 100 or 72, 20) b:SetPoint("TOPLEFT", x, -2) b:SetText(k)
+    b:SetScript("OnClick", function() p.kind = k p.sync() end)
+    kb[k] = b
+    x = x + (k == "Player report" and 104 or 76)
+  end
+  local bg = CreateFrame("Frame", nil, p, "BackdropTemplate")
+  bg:SetPoint("TOPLEFT", 10, -28) bg:SetSize(520, 70)
+  bg:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  bg:SetBackdropColor(0, 0, 0, 0.6)
+  local eb = CreateFrame("EditBox", nil, bg)
+  eb:SetMultiLine(true) eb:SetMaxLetters(400) eb:SetFontObject(ChatFontNormal)
+  eb:SetPoint("TOPLEFT", 8, -6) eb:SetPoint("BOTTOMRIGHT", -8, 6) eb:SetAutoFocus(false)
+  eb:SetScript("OnEscapePressed", function(s) s:ClearFocus() end)
+  bg:EnableMouse(true) bg:SetScript("OnMouseDown", function() eb:SetFocus() end)
+  local ph = bg:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  ph:SetPoint("TOPLEFT", 10, -8) ph:SetText("What happened, or what would you like? For a player report: name, what they did, when.")
+  eb:SetScript("OnTextChanged", function(s) ph:SetShown(s:GetText() == "") end)
+  local send = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  send:SetSize(170, 22) send:SetPoint("TOPLEFT", 10, -104) send:SetText("Send to guild officers")
+  send:SetScript("OnClick", function() ns.submitTicket(p.kind, eb:GetText()) eb:SetText("") eb:ClearFocus() p.sync() end)
+  local mk = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  mk:SetSize(170, 22) mk:SetPoint("LEFT", send, "RIGHT", 8, 0) mk:SetText("Make copy text")
+  local out = copyBox(p, 340, "")
+  out:SetPoint("TOPLEFT", 16, -134)
+  local oh = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  oh:SetPoint("LEFT", out, "RIGHT", 8, 0) oh:SetText("click, Ctrl+C, paste it in Discord")
+  mk:SetScript("OnClick", function()
+    out.value = ns.ticketText(p.kind, (eb:GetText():gsub("[\r\n]+", " ")))
+    out:SetText(out.value) out:SetFocus() out:HighlightText()
+  end)
+  local info = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  info:SetPoint("TOPLEFT", 14, -164) info:SetWidth(510) info:SetJustifyH("LEFT")
+  info:SetText("Guild tickets reach your guild's officers who use the add-on (re-sent each login until one receives it).\n" ..
+    "Not in a guild, or a bug for the add-on makers? Post the copy text in our Discord or on GitHub:")
+  local d = copyBox(p, 190, ns.DISCORD) d:SetPoint("TOPLEFT", 18, -196)
+  local g = copyBox(p, 300, GITHUB) g:SetPoint("LEFT", d, "RIGHT", 12, 0)
+  -- my tickets + officer inbox
+  p.list = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.list:SetPoint("TOPLEFT", 14, -226) p.list:SetWidth(510) p.list:SetJustifyH("LEFT") p.list:SetJustifyV("TOP")
+  p.clear = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  p.clear:SetSize(120, 20) p.clear:SetPoint("BOTTOMRIGHT", -8, 0) p.clear:SetText("Clear tickets")
+  p.clear:SetScript("OnClick", function() wipe(ns.db().tickets or {}) p.sync() end)
+  p.sync = function()
+    for k, b in pairs(kb) do if k == p.kind then b:LockHighlight() else b:UnlockHighlight() end end
+    local lines = {}
+    local mine = {}
+    for _, tk in pairs(ns.db().myTickets or {}) do mine[#mine + 1] = tk end
+    table.sort(mine, function(a, b) return a.t > b.t end)
+    for i = 1, math.min(2, #mine) do
+      local tk = mine[i]
+      lines[#lines + 1] = "|cffaaaaaaMy " .. tk.kind .. " (" .. date("%b %d", tk.t) .. "):|r " .. tk.text:sub(1, 60) ..
+        (tk.ack and ("  |cff40ff40received by " .. tk.ack .. "|r") or "  |cffffd100waiting for an officer|r")
+    end
+    local inbox = {}
+    for _, tk in pairs(ns.db().tickets or {}) do inbox[#inbox + 1] = tk end
+    table.sort(inbox, function(a, b) return a.t > b.t end)
+    p.clear:SetShown(#inbox > 0)
+    if ns.isOfficer() then
+      lines[#lines + 1] = "|cffffd100Officer inbox (" .. #inbox .. "):|r"
+      for i = 1, math.min(5, #inbox) do
+        local tk = inbox[i]
+        lines[#lines + 1] = date("%b %d", tk.t) .. "  |cff00ff96" .. ns.short(tk.from) .. "|r  [" .. (tk.kind or "?") .. "] " .. tk.text:sub(1, 90)
+      end
+    end
+    p.list:SetText(table.concat(lines, "\n"))
+  end
+end
+
 local function makeFrame()
   frame = CreateFrame("Frame", "GuildCraftBookFrame", UIParent, "BackdropTemplate")
-  frame:SetSize(540, 430)
+  frame:SetSize(600, 440)
   frame:SetPoint("CENTER")
   frame:SetFrameStrata("DIALOG")
   frame:SetMovable(true)
@@ -432,17 +641,17 @@ local function makeFrame()
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", -4, -4)
 
-  local x = -40
-  for _, def in ipairs({ { "about", "About" }, { "settings", "Settings" }, { "search", "Search" } }) do
+  local x = -36
+  for _, def in ipairs({ { "about", "About" }, { "help", "Help" }, { "settings", "Settings" }, { "orders", "Orders" }, { "search", "Search" } }) do
     local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    b:SetSize(80, 22)
+    b:SetSize(def[1] == "orders" and 84 or 72, 22)
     b:SetPoint("TOPRIGHT", x, -14)
     b:SetText(def[2])
     b:SetScript("OnClick", function() showTab(def[1]) end)
     tabs[def[1]] = b
-    x = x - 84
+    x = x - (def[1] == "orders" and 88 or 76)
   end
-  for _, name in ipairs({ "search", "settings", "about", "detail" }) do
+  for _, name in ipairs({ "search", "orders", "settings", "help", "about", "detail" }) do
     local p = CreateFrame("Frame", nil, frame)
     p:SetPoint("TOPLEFT", 14, -44)
     p:SetPoint("BOTTOMRIGHT", -14, 34)
@@ -451,6 +660,8 @@ local function makeFrame()
   makeSearch(panels.search)
   makeSettings(panels.settings)
   makeAbout(panels.about)
+  makeOrders(panels.orders)
+  makeHelp(panels.help)
   makeDetail(panels.detail)
 
   status = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -534,6 +745,10 @@ SlashCmdList.GUILDCRAFTBOOK = function(msg)
   elseif msg == "available" or msg == "busy" or msg == "off" then
     ns.setStatus(msg:sub(1, 1))
     print("|cff7fbfffGuild Craft Book:|r status: " .. DOT[msg:sub(1, 1)] .. " " .. STATUS_NAME[msg:sub(1, 1)])
+  elseif msg == "orders" or msg == "help" then
+    if not frame then makeFrame() end
+    frame:Show()
+    showTab(msg)
   elseif msg:match("^unblock ") then
     ns.unblock(msg:sub(9))
   elseif msg ~= "" then

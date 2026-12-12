@@ -92,10 +92,11 @@ local function matsLine(recipe, qty)
 end
 
 -- one click: whisper the crafter with the order (you clicked the button, so the game allows it)
-function ns.meetup(crafter, recipe, item, qty)
+function ns.meetup(crafter, recipe, item, qty, fee)
   if not crafter then return end
   local what = ns.itemLink(item) or ns.recipeName(recipe) or "this"
-  local msg = ("[GCB] Hi! Could you craft %dx %s for me? %s Can we meet up - what's your fee?"):format(qty, what, matsLine(recipe, qty))
+  local ask = fee and ("Can we meet up? Your listed fee is " .. ns.money(fee) .. (qty > 1 and " each." or ".")) or "Can we meet up - what's your fee?"
+  local msg = ("[GCB] Hi! Could you craft %dx %s for me? %s %s"):format(qty, what, matsLine(recipe, qty), ask)
   if #msg > 250 then msg = ("[GCB] Hi! Could you craft %dx %s for me? Can we meet up - what's your fee?"):format(qty, what) end
   SendChatMessage(msg, "WHISPER", nil, short(crafter))
   newOrder("buyer", crafter, recipe, item, qty, "meet")
@@ -120,6 +121,42 @@ local function nextAttach()
   C_Timer.After(0.3, nextAttach)
 end
 
+-- find stacks in your bags and queue them into the Send Mail attachment slots (want = { [itemID] = count })
+local function bagStacks()
+  local C = C_Container
+  local slots = (C and C.GetContainerNumSlots) or GetContainerNumSlots
+  local out = {}
+  for bag = 0, (NUM_BAG_SLOTS or 4) do
+    for slot = 1, (slots(bag) or 0) do
+      local info = C and C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
+      local id, cnt, locked = info and info.itemID, info and info.stackCount, info and info.isLocked
+      if not info and GetContainerItemInfo then
+        local _, c2, l2, _, _, _, link = GetContainerItemInfo(bag, slot)
+        id, cnt, locked = link and tonumber(link:match("item:(%d+)")), c2, l2
+      end
+      if id and not locked then out[#out + 1] = { bag = bag, slot = slot, id = id, count = cnt or 1 } end
+    end
+  end
+  return out
+end
+function ns.attachItems(want)
+  wipe(attachQueue)
+  local stacks, idx, missing = bagStacks(), 1, {}
+  for itemID, need in pairs(want) do
+    for _, s in ipairs(stacks) do
+      if need <= 0 then break end
+      if s.id == itemID and idx <= (ATTACHMENTS_MAX_SEND or 12) then
+        local take = math.min(s.count, need)
+        attachQueue[#attachQueue + 1] = { bag = s.bag, slot = s.slot, count = take, split = take < s.count, index = idx }
+        idx, need = idx + 1, need - take
+      end
+    end
+    if need > 0 then missing[#missing + 1] = need .. "x " .. (GetItemInfo(itemID) or itemID) end
+  end
+  C_Timer.After(0.2, nextAttach)
+  return missing
+end
+
 function ns.prepareMail(crafter, recipe, item, qty, tipGold)
   if not ns.mailOpen then print(PRE .. "open a mailbox first.") return end
   local reag = ns.reagentsFor(recipe)
@@ -127,38 +164,13 @@ function ns.prepareMail(crafter, recipe, item, qty, tipGold)
   local name = GetItemInfo(item or 0) or ns.recipeName(recipe) or "craft"
   SendMailNameEditBox:SetText(short(crafter))
   SendMailSubjectEditBox:SetText(("[GCB] %dx %s"):format(qty, name))
-  local body = ("Hi! Could you craft %dx %s for me? Mats are attached%s. Please mail the result back. Thank you!")
+  local body = ("Hi! Could you craft %dx %s for me? Mats are attached%s. Please mail the result back when you can. Thank you!")
     :format(qty, name, (tipGold or 0) > 0 and (", plus a " .. tipGold .. "g tip") or "")
   if SendMailBodyEditBox then SendMailBodyEditBox:SetText(body) elseif MailEditBox then MailEditBox:SetText(body) end
   if (tipGold or 0) > 0 and SendMailMoney and MoneyInputFrame_SetCopper then MoneyInputFrame_SetCopper(SendMailMoney, tipGold * 10000) end
-  wipe(attachQueue)
-  local missing = {}
-  if reag then
-    local C = C_Container
-    local slots = (C and C.GetContainerNumSlots) or GetContainerNumSlots
-    local idx = 1
-    for itemID, q in pairs(reag) do
-      local need = q * qty
-      for bag = 0, (NUM_BAG_SLOTS or 4) do
-        for slot = 1, (slots(bag) or 0) do
-          if need <= 0 then break end
-          local info = C and C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
-          local id, cnt = info and info.itemID, info and info.stackCount
-          if not info and GetContainerItemInfo then
-            local _, c2, _, _, _, _, link = GetContainerItemInfo(bag, slot)
-            id, cnt = link and tonumber(link:match("item:(%d+)")), c2
-          end
-          if id == itemID and cnt and idx <= (ATTACHMENTS_MAX_SEND or 12) then
-            local take = math.min(cnt, need)
-            attachQueue[#attachQueue + 1] = { bag = bag, slot = slot, count = take, split = take < cnt, index = idx }
-            idx, need = idx + 1, need - take
-          end
-        end
-      end
-      if need > 0 then missing[#missing + 1] = need .. "x " .. (GetItemInfo(itemID) or itemID) end
-    end
-  end
-  C_Timer.After(0.2, nextAttach)
+  local want = {}
+  for itemID, q in pairs(reag or {}) do want[itemID] = q * qty end
+  local missing = ns.attachItems(want)
   newOrder("buyer", crafter, recipe, item, qty, "mail")
   ns.send(("O|%d|%d|%d|mail"):format(recipe, qty, item or 0), "WHISPER", crafter)
   if not reag then print(PRE .. "materials for this recipe aren't known yet - add them to the mail yourself.")
@@ -349,6 +361,8 @@ function ns.onExtra(kind, text, channel, sender)
     print(PRE .. "|cffffd100" .. short(sender) .. "|r ordered " .. qty .. "x " .. what ..
       (how == "mail" and " by mail - check your mailbox." or " - wants to meet up. Their rating: " .. ns.trustText(sender)))
     if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.TELL_MESSAGE) end
+  elseif kind == "K" or kind == "k" then               -- support tickets (Help tab)
+    if ns.onTicketMessage then ns.onTicketMessage(kind, text, sender) end
   elseif kind == "V" then                              -- a rating or report from the sender
     addVote(a, sender, tonumber(b) or 0, c)
   elseif kind == "T" then                              -- someone asks what I think of a player
@@ -367,11 +381,12 @@ function ns.onEvent(event, ...)
     if ns.refreshDetail then ns.refreshDetail() end
   elseif event == "MAIL_SHOW" then
     ns.mailOpen = true
-    if ns.refreshDetail then ns.refreshDetail() end
+    C_Timer.After(1, ns.scanInbox)
+    if ns.refreshUI then ns.refreshUI() end
   elseif event == "MAIL_CLOSED" then
     ns.mailOpen = false
     wipe(attachQueue)
-    if ns.refreshDetail then ns.refreshDetail() end
+    if ns.refreshUI then ns.refreshUI() end
   elseif event == "TRADE_SHOW" then
     tradePartner = UnitName("NPC") and (GetUnitName and GetUnitName("NPC", true) or UnitName("NPC"))
     wipe(tradeState)
@@ -383,6 +398,12 @@ function ns.onEvent(event, ...)
   elseif event == "TRADE_PLAYER_ITEM_CHANGED" or event == "TRADE_TARGET_ITEM_CHANGED"
       or event == "TRADE_MONEY_CHANGED" or event == "TRADE_ACCEPT_UPDATE" then
     updateTrade()
+  elseif event == "MAIL_INBOX_UPDATE" then
+    ns.scanInbox()
+  elseif event == "MAIL_SEND_SUCCESS" then
+    ns.mailSent()
+  elseif event == "MAIL_FAILED" then
+    ns.pendingSend = nil
   elseif event == "UI_INFO_MESSAGE" then
     local _, msg = ...
     if msg == ERR_TRADE_COMPLETE and tradeState.order and tradeState.itemMoved then
@@ -390,6 +411,217 @@ function ns.onEvent(event, ...)
       o.status = "done"
       wipe(tradeState)
       if not o.rated then C_Timer.After(1.5, function() ns.promptRate(o) end) end
+    end
+  end
+end
+
+-- ------------------------------------------------------------------ order list (Orders tab)
+-- statuses: open -> mats (crafter took the mats) -> sent (crafter mailed it back) / done; declined
+ns.STATUS_TEXT = { open = "new", mats = "mats received", sent = "sent back", done = "done", declined = "declined" }
+
+function ns.orderList()
+  local list = {}
+  for _, o in pairs(store("orders")) do
+    if now() - o.t < 30 * 86400 and not o.hidden then list[#list + 1] = o end
+  end
+  table.sort(list, function(a, b)
+    local fa, fb = (a.status == "done" or a.status == "declined") and 1 or 0, (b.status == "done" or b.status == "declined") and 1 or 0
+    if fa ~= fb then return fa < fb end
+    return a.t > b.t
+  end)
+  return list
+end
+
+function ns.openOrderCount()
+  local n = 0
+  for _, o in pairs(store("orders")) do
+    if o.role == "crafter" and (o.status == "open" or o.status == "mats") and not o.hidden and now() - o.t < 30 * 86400 then n = n + 1 end
+  end
+  return n
+end
+
+function ns.orderName(o) return GetItemInfo(o.item or 0) or o.name or ns.recipeName(o.recipe or 0) or "?" end
+
+-- which of MY recipes makes this item name?
+local function recipeByName(name)
+  local me = ns.myEntry()
+  for _, p in pairs(me and me.profs or {}) do
+    for id, item in pairs(p.recipes or {}) do
+      if (item ~= 0 and GetItemInfo(item) == name) or ns.recipeName(id) == name then return id, item end
+    end
+  end
+end
+
+-- mailbox: turn [GCB] mails into orders (they arrive even while you were offline)
+function ns.scanInbox()
+  if not GetInboxNumItems then return end
+  local changed = false
+  for i = 1, GetInboxNumItems() do
+    local _, _, sender, subject, money, cod, _, itemCount = GetInboxHeaderInfo(i)
+    if sender and subject then
+      local qty, name = subject:match("^%[GCB%] (%d+)x (.+)$")
+      local dq, dname = subject:match("^%[GCB%] Done: (%d+)x (.+)$")
+      if qty and not dq and not ns.isBlocked(sender) then             -- a buyer mailed me mats
+        local found
+        for _, o in pairs(store("orders")) do
+          if o.role == "crafter" and same(o.partner, sender) and o.how == "mail" and o.status == "open"
+             and (o.name == name or ns.orderName(o) == name) then found = o end
+        end
+        if not found then
+          local recipe, item = recipeByName(name)
+          found = newOrder("crafter", sender, recipe, item, tonumber(qty) or 1, "mail")
+          found.name = name
+          print(PRE .. "mail order from |cffffd100" .. short(sender) .. "|r: " .. qty .. "x " .. name .. ". Open the Orders tab.")
+          changed = true
+        end
+        found.mail = { subject = subject, items = itemCount or 0, money = money or 0 }
+      elseif dq then                                                   -- a crafter mailed my order back
+        for _, o in pairs(store("orders")) do
+          if o.role == "buyer" and same(o.partner, sender) and o.status ~= "done" and (ns.orderName(o) == dname or o.name == dname) then
+            o.status = "done"
+            changed = true
+            print(PRE .. short(sender) .. " mailed your " .. dq .. "x " .. dname .. " back - it's in your mailbox.")
+            if not o.rated then C_Timer.After(1, function() ns.promptRate(o) end) end
+          end
+        end
+      end
+    end
+  end
+  if changed and ns.refreshUI then ns.refreshUI() end
+end
+
+local function inboxIndex(o)
+  if not (o.mail and GetInboxNumItems) then return nil end
+  for i = 1, GetInboxNumItems() do
+    local _, _, sender, subject = GetInboxHeaderInfo(i)
+    if same(sender, o.partner) and subject == o.mail.subject then return i end
+  end
+end
+function ns.orderMailHere(o) return ns.mailOpen and inboxIndex(o) ~= nil end
+
+-- crafter: take everything attached to the order mail (one click)
+function ns.takeMats(o)
+  local i = inboxIndex(o)
+  if not i then print(PRE .. "open your mailbox - the order mail from " .. short(o.partner) .. " isn't here.") return end
+  o.before = ns.have(o.item or 0)
+  local _, _, _, _, money, cod, _, itemCount = GetInboxHeaderInfo(i)
+  if (cod or 0) > 0 then print(PRE .. "this mail asks for COD payment - take it yourself if you agree.") return end
+  local a = ATTACHMENTS_MAX_RECEIVE or 16
+  local steps = {}
+  for s = 1, a do if GetInboxItem and GetInboxItem(i, s) then steps[#steps + 1] = s end end
+  local function nextTake()
+    local s = table.remove(steps)        -- from the last slot down, so indices don't shift
+    if not s or not ns.mailOpen then return end
+    TakeInboxItem(i, s)
+    C_Timer.After(0.5, nextTake)
+  end
+  if (money or 0) > 0 then TakeInboxMoney(i) end
+  C_Timer.After(0.3, nextTake)
+  o.status = "mats"
+  print(PRE .. "taking the mats" .. ((money or 0) > 0 and (" and the " .. ns.money(money) .. " tip") or "") .. ". Craft " .. o.qty .. "x " .. ns.orderName(o) .. ", then click Send back.")
+  if ns.refreshUI then ns.refreshUI() end
+end
+
+-- crafter: send the mats back untouched (the whole mail is returned to the buyer)
+function ns.returnMail(o)
+  local i = inboxIndex(o)
+  if not i then print(PRE .. "open your mailbox first.") return end
+  ReturnInboxItem(i)
+  o.status = "declined"
+  print(PRE .. "returned the mail to " .. short(o.partner) .. ".")
+  if ns.refreshUI then ns.refreshUI() end
+end
+
+-- crafter: fill in a mail back to the buyer with what you crafted. YOU click Send.
+function ns.prepareSendBack(o)
+  if not ns.mailOpen then print(PRE .. "open a mailbox first.") return end
+  if not o.item or o.item == 0 then print(PRE .. "unknown item - attach it yourself.") end
+  if MailFrameTab_OnClick then pcall(MailFrameTab_OnClick, nil, 2) end
+  local made = o.before and (ns.have(o.item or 0) - o.before) or 0   -- what you crafted since taking the mats
+  local count = made > 0 and made or o.qty
+  local name = ns.orderName(o)
+  SendMailNameEditBox:SetText(short(o.partner))
+  SendMailSubjectEditBox:SetText(("[GCB] Done: %dx %s"):format(o.qty, name))
+  local body = "Here you go - thanks for using Guild Craft Book!"
+  if SendMailBodyEditBox then SendMailBodyEditBox:SetText(body) elseif MailEditBox then MailEditBox:SetText(body) end
+  local missing = (o.item and o.item ~= 0) and ns.attachItems({ [o.item] = count }) or {}
+  ns.pendingSend = o
+  if #missing > 0 then print(PRE .. "you're short: " .. table.concat(missing, ", ") .. " - craft them first.")
+  else print(PRE .. "mail to " .. short(o.partner) .. " is ready (" .. count .. "x " .. name .. "). Check it, then click Send.") end
+end
+
+function ns.mailSent()
+  local o = ns.pendingSend
+  ns.pendingSend = nil
+  if not o then return end
+  o.status = "sent"
+  if not o.rated then C_Timer.After(1, function() ns.promptRate(o) end) end
+  if ns.refreshUI then ns.refreshUI() end
+end
+
+function ns.setOrderStatus(o, st)
+  o.status = st
+  if st == "done" and not o.rated then ns.promptRate(o) end
+  if ns.refreshUI then ns.refreshUI() end
+end
+function ns.hideOrder(o) o.hidden = true if ns.refreshUI then ns.refreshUI() end end
+
+-- ------------------------------------------------------------------ support tickets
+-- Guild tickets go to guild officers who use the add-on (hidden add-on message). They are re-sent on login
+-- until an officer's add-on confirms it. Everyone can also copy the ticket for Discord or GitHub.
+local MAXT = 180
+local function isOfficer()
+  return (IsGuildLeader and IsGuildLeader()) or (C_GuildInfo and C_GuildInfo.CanEditOfficerNote and C_GuildInfo.CanEditOfficerNote())
+    or (CanEditOfficerNote and CanEditOfficerNote()) or false
+end
+ns.isOfficer = isOfficer
+
+function ns.ticketText(kind, text)
+  local v, build = ns.VERSION, (GetBuildInfo and select(1, GetBuildInfo())) or "?"
+  return ("[Guild Craft Book %s | %s | client %s | %s] %s"):format(v, kind, build, GetLocale and GetLocale() or "?", text)
+end
+
+local function sendTicket(t)
+  if not IsInGuild() then return false end
+  ns.send(("K|%s|%s|%s"):format(t.id, t.kind, t.text:sub(1, MAXT)), "GUILD")
+  return true
+end
+
+function ns.submitTicket(kind, text)
+  text = (text or ""):gsub("|", "/"):gsub("[\r\n]+", " ")
+  if text:gsub("%s", "") == "" then print(PRE .. "write a few words first.") return end
+  local t = { id = now() .. math.random(100, 999), kind = kind, text = text, t = now() }
+  store("myTickets")[t.id] = t
+  if sendTicket(t) then
+    print(PRE .. "ticket sent to your guild's officers. You'll get a note when one of them receives it.")
+  else
+    print(PRE .. "you're not in a guild - use the copy box to post it on Discord or GitHub.")
+  end
+end
+
+function ns.resendTickets()
+  for _, t in pairs(store("myTickets")) do
+    if not t.ack and now() - t.t < 14 * 86400 then sendTicket(t) end
+  end
+end
+
+function ns.onTicketMessage(kind, text, sender)
+  local _, id, k, body = strsplit("|", text, 4)
+  if kind == "K" then
+    if not isOfficer() or not id then return end
+    local tk = store("tickets")
+    if not tk[id] then
+      tk[id] = { from = sender, kind = k, text = body or "", t = now() }
+      print(PRE .. "new " .. (k or "ticket") .. " ticket from |cffffd100" .. short(sender) .. "|r - see the Help tab.")
+      if ns.refreshUI then ns.refreshUI() end
+    end
+    ns.send("k|" .. id, "WHISPER", sender)
+  elseif kind == "k" and id then
+    local t = store("myTickets")[id]
+    if t and not t.ack then
+      t.ack = short(sender)
+      print(PRE .. "your ticket was received by officer " .. t.ack .. ".")
+      if ns.refreshUI then ns.refreshUI() end
     end
   end
 end

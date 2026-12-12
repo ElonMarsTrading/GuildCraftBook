@@ -8,7 +8,7 @@ local ADDON, ns = ...
 local PREFIX = "GCBOOK1"                  -- add-on message prefix (max 16 chars)
 local PUBLIC_CHANNEL = "GCBookForever"    -- hidden channel used only for add-on messages
 local VERSION = "@project-version@"
-if VERSION:find("@", 1, true) then VERSION = "0.3.0-dev" end
+if VERSION:find("@", 1, true) then VERSION = "0.4.0-dev" end
 ns.VERSION = VERSION
 ns.DISCORD = "discord.gg/cRPufwzbun"
 ns.MADE_BY = "Casual Collective"
@@ -45,6 +45,38 @@ local function myName()
   return (r and r ~= "") and (n .. "-" .. r) or n
 end
 ns.myName = myName
+
+-- ------------------------------------------------------------------ prices (meetup fees; mail orders are always free / tip)
+-- settings.prices[recipeID] = copper, settings.defaultFee = copper or nil, settings.guildDiscount = 0..100
+local function copyPricesTo(entry)
+  local s = db().settings
+  entry.prices = {}
+  for id, c in pairs(s.prices or {}) do entry.prices[id] = c end
+  entry.defFee = s.defaultFee
+  entry.gdisc = (s.guildDiscount or 0) > 0 and s.guildDiscount or nil
+end
+-- fee a crafter charges for a meetup, after their guildmate discount (nil = "ask")
+function ns.feeFor(entry, recipeID, buyerIsGuildmate)
+  if not entry then return nil end
+  local c = (entry.prices or {})[recipeID] or entry.defFee
+  if not c then return nil end
+  if buyerIsGuildmate and entry.gdisc then c = math.floor(c * (100 - entry.gdisc) / 100) end
+  return c
+end
+function ns.money(c)
+  if not c then return "ask" end
+  if c == 0 then return "free" end
+  local g, s = math.floor(c / 10000), math.floor((c % 10000) / 100)
+  return (g > 0 and (g .. "g") or "") .. ((s > 0) and ((g > 0 and " " or "") .. s .. "s") or "")
+end
+-- "1.5" -> 15000 copper; "" -> nil
+function ns.parseGold(txt)
+  txt = (txt or ""):gsub(",", "."):gsub("%s", ""):gsub("g$", "")
+  if txt == "" then return nil end
+  local v = tonumber(txt)
+  if not v or v < 0 then return nil end
+  return math.floor(v * 10000 + 0.5)
+end
 
 function ns.guildData()
   local g = IsInGuild() and GetGuildInfo("player")
@@ -85,6 +117,12 @@ local function hashOf(entry)
     for id in pairs(p.recipes or {}) do ids[#ids + 1] = id end
     table.sort(ids)
     parts[#parts + 1] = prof .. ":" .. (p.skill or 0) .. ":" .. table.concat(ids, ",")
+  end
+  if entry.prices or entry.defFee or entry.gdisc then
+    local ids = {}
+    for id, c in pairs(entry.prices or {}) do ids[#ids + 1] = id .. "=" .. c end
+    table.sort(ids)
+    parts[#parts + 1] = "~fee:" .. (entry.defFee or "") .. ":" .. (entry.gdisc or "") .. ":" .. table.concat(ids, ",")
   end
   table.sort(parts)
   local s, h = table.concat(parts, "|"), 5381
@@ -160,6 +198,7 @@ local function scanOpenProfession()
   entry.profs = entry.profs or {}
   entry.profs[prof] = { skill = skill or 0, max = max or 0, recipes = recipes }
   entry.updated = now()
+  copyPricesTo(entry)
   local old = entry.hash
   entry.hash = hashOf(entry)
   d.me[me] = entry
@@ -238,6 +277,28 @@ function ns.setPublic(on)
   if ns.refreshUI then ns.refreshUI() end
 end
 
+local function republish()
+  local me = ns.myEntry()
+  if me then
+    copyPricesTo(me)
+    me.hash = hashOf(me)
+    ns.hello()
+  end
+  if ns.refreshUI then ns.refreshUI() end
+end
+function ns.setPrice(recipeID, copper)
+  local s = db().settings
+  s.prices = s.prices or {}
+  s.prices[recipeID] = copper
+  republish()
+end
+function ns.setFeeDefaults(defCopper, discount)
+  local s = db().settings
+  s.defaultFee = defCopper
+  s.guildDiscount = math.max(0, math.min(100, math.floor(discount or 0)))
+  republish()
+end
+
 -- send my recipe data to the guild (one broadcast for many requests) or to one public player by whisper
 local function sendData(channel, target)
   local me = ns.myEntry()
@@ -257,6 +318,18 @@ local function sendData(channel, target)
     end
     if #chunk > 0 then send("R|" .. prof .. "|" .. table.concat(chunk, ","), channel, target) end
   end
+  local chunk, len = {}, 0
+  local function flushF()
+    send("F|" .. (me.defFee or "") .. "|" .. (me.gdisc or "") .. "|" .. table.concat(chunk, ","), channel, target)
+    chunk, len = {}, 0
+  end
+  for id, c in pairs(me.prices or {}) do
+    local piece = id .. ":" .. c
+    if len + #piece + 1 > 200 then flushF() end
+    chunk[#chunk + 1] = piece
+    len = len + #piece + 1
+  end
+  if #chunk > 0 or me.defFee or me.gdisc then flushF() end
   send("E|" .. me.hash, channel, target)
 end
 local guildDataPending = false
@@ -311,6 +384,11 @@ local function onMessage(prefix, text, channel, sender)
   elseif kind == "R" and incoming[sender] and incoming[sender].profs[a] then
     local rec = incoming[sender].profs[a].recipes
     for id, item in (b or ""):gmatch("(%d+):(%d+)") do rec[tonumber(id)] = tonumber(item) end
+  elseif kind == "F" and incoming[sender] then
+    local e = incoming[sender]
+    e.defFee, e.gdisc = tonumber(a), tonumber(b)
+    e.prices = e.prices or {}
+    for id, cp in (c or ""):gmatch("(%d+):(%d+)") do e.prices[tonumber(id)] = tonumber(cp) end
   elseif kind == "E" and incoming[sender] then
     local e = incoming[sender]
     incoming[sender] = nil
@@ -351,6 +429,7 @@ f:SetScript("OnEvent", function(_, event, ...)
       if IsInGuild() then send("A", "GUILD") end
       if db().settings.searchPublic then send("A", "CHANNEL") end
     end)
+    C_Timer.After(25, function() if ns.resendTickets then ns.resendTickets() end end)
     C_Timer.NewTicker(600, function() if db().settings.public then ns.hello("CHANNEL") end end)   -- keep public status fresh
     if ns.initUI then ns.initUI() end
   elseif event == "CHAT_MSG_ADDON" then
@@ -371,7 +450,8 @@ for _, e in ipairs({ "PLAYER_LOGIN", "CHAT_MSG_ADDON", "TRADE_SKILL_SHOW", "TRAD
                      "TRADE_SKILL_DATA_SOURCE_CHANGED", "GUILD_ROSTER_UPDATE", "CHANNEL_UI_UPDATE",
                      "BAG_UPDATE_DELAYED", "MAIL_SHOW", "MAIL_CLOSED", "TRADE_SHOW", "TRADE_CLOSED",
                      "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED",
-                     "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE" }) do
+                     "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE", "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS",
+                     "MAIL_FAILED" }) do
   pcall(f.RegisterEvent, f, e)
 end
 

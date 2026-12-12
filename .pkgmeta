@@ -3,3 +3,5 @@ ignore:
   - README.md
   - media
   - PROJECT_NOTES.md
+  - CHANGELOG.md
+manual-changelog: CHANGELOG.md

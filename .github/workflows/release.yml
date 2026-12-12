@@ -9,6 +9,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: CF_API_KEY   # the CurseForge token is stored as a secret of this environment
     steps:
       - uses: actions/checkout@v4
         with:

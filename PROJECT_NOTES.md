@@ -1,7 +1,7 @@
 # Guild Craft Book - project notes (pick up here)
 
 **Status (2026-12-12):** 0.4.0 built (Orders tab, prices, Help/tickets) and installed for testing - NOT tagged yet.
-CurseForge project is approved/public; first file status unknown (cfwidget shows 0 files). Changelog lives in CHANGELOG.md
+CurseForge project is NOT approved yet: it has no files (moderators review only after the first file). Changelog lives in CHANGELOG.md
 (packager uses it; CurseForge wants a changelog on every file).
 **Earlier (2026-12-09):** v0.3.0-beta released. GitHub release done; CurseForge project 1862681 waiting for moderator approval
 (description, avatar, categories Professions/Guild/Mail, MIT license all filled in). Not yet tested between two players.

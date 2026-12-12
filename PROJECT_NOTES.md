@@ -16,7 +16,8 @@ CurseForge project is approved/public; first file status unknown (cfwidget shows
 1. Edit, syntax-check, copy to the AddOns test folder, user tests in game.
 2. Ask the user for an OK, then `git tag -a vX.Y.Z[-beta]` and `git push origin <tag>`.
 3. GitHub Action (BigWigs packager v2.7.0, `permissions: contents: write`) builds the zip and uploads to CurseForge
-   as a WoW Forever 1.60.1 file. Secret `CF_API_KEY` is set in the repo (never handle the token).
+   as a WoW Forever 1.60.1 file. The token is an ENVIRONMENT secret (environment "CF_API_KEY", secret CF_API_KEY), so the job has `environment: CF_API_KEY` (never handle the token).
+- 2026-12-12: v0.3.0-beta never reached CurseForge (secret was empty: environment secret, workflow had no environment). Fixed in aa05bac; CurseForge still has 0 files.
 - Logs of failed runs: open the run in the Chrome on THIS PC (signed in to GitHub).
 
 ## Design rules
